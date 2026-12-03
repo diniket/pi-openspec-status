@@ -126,21 +126,35 @@ from the previous workspace is never displayed while the new listing loads.
 
 Anomalous directory entries (names that are not a single path component, missing type) are
 skipped instead of hiding the whole folder, and the listing is then reported as incomplete:
-what could not be listed stays **unknown** and never becomes **absent**.
+what could not be listed stays **unknown** and never becomes **absent** — in the index and in
+the document-tab labels. Symlink spec files are read through the host API like other linked
+artifacts; containment stays the host's responsibility.
+
+A probe that succeeds but is followed by a failed index read is retried at the next interval
+even when file metadata does not change; repeated incomplete reads back off (2, 4, then 8
+intervals) while a manual refresh or a new file change stays immediate. Initial loads and
+forced reloads share one response order, so an obsolete initial response cannot replace newer
+data. Spec selection is stored by path (legacy numeric bookmarks migrate) and is not erased by
+a failed listing; late structural results update only badges and notes, keeping tab focus and
+the open document.
 
 The local structure check handles proposal sections and ADDED/MODIFIED requirement
 blocks outside fenced examples. REMOVED/RENAMED deltas and `skip_specs` metadata are
 reported as **unverified**: use the OpenSpec CLI for their full semantics. It does not
 check existing main specs, schema-specific artifacts, or cross-file conflicts.
 
-Alignment with the OpenSpec CLI (verified against `openspec validate` 1.17.0 on 99 real
-changes in eight repositories, all agreeing): a scenario whose body is a fenced code block
-is content, requirements outside a delta section are **warnings** (the CLI ignores them),
-and proposal sections are located textually as the CLI does. The check remains stricter
-than default `openspec validate` where the CLI only warns: a missing SHALL/MUST is an
-error (like `openspec validate --strict`), and a `Why` section shorter than 50 characters
-or a missing `proposal.md` are reported as well. Those are the only known divergences and
-they are conservative local checks, not a guarantee of complete CLI equivalence. Custom schemas and unsupported metadata are also unverified.
+The 1.17.0 comparison covered 99 changes in eight repositories; that corpus is not proof of
+equivalence for arbitrary input. Regression tests additionally cover nameless requirements,
+normative text hidden under a subheading, case-insensitive `Requirement:`, ATX closing
+markers, level-4 scenario headings, fenced example operations and inline triple-backtick
+spans that must not open a fence. A scenario whose body is a fenced code block is content,
+and requirements outside a delta section remain **warnings**.
+
+The check is stricter than default `openspec validate` where the CLI only warns: a missing
+SHALL/MUST is an error (like `--strict`). Proposal presence and the textual Why/What Changes
+checks are extra panel rules searched on raw text, unlike the CLI's separate fence-aware
+proposal parser. Custom schemas and unsupported metadata remain unverified; use the CLI for
+the full result.
 
 See [workspace experience evidence](docs/WORKSPACE-EXPERIENCE.md) for tests, reproducible before/after benchmarks, cancellation semantics and integration limits. Version 0.2.0 incorporates merged PRs #5 and #6. See the release report for npm availability
 and the exact deployed release; do not infer publication from the Git version alone.

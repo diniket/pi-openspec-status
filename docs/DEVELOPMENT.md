@@ -10,6 +10,8 @@ under Pi Web's revisioned plugin asset loader.
 - `dist/pi-web-plugin.js`: byte-identical build copy; never edit directly.
 - `test/run.js`: all 128 PR #5 regression tests, retained.
 - `test/experience.js`: workspace-experience and lifecycle regressions.
+- `test/review-regressions.js`: independent-review regressions (ordering, retries, spec identity,
+  focus stability, structural parsing).
 - `test/dom-stub.js`, `test/fs-mock.js`: dependency-free Node harness.
 - `fixtures/`: synthetic workspaces only; never copy private project content here.
 - `scripts/benchmark.mjs`: synthetic transport benchmark, optionally against `609c6bb`.
@@ -122,8 +124,12 @@ matches. Multiple panels invalidated together join one fresh index generation. A
 also discards old child-cache generations/diagnostics and reloads a selected document, rather than
 showing old content underneath a fresh index timestamp.
 
+`os-spec` stores the workspace-relative spec path (legacy numeric bookmarks are migrated after the
+host listing resolves). A query value is only a selector resolved against that listing; a failed
+detail/specs read leaves the saved path intact instead of rewriting index 0.
+
 The same workspace with a new host context object remains the same data source, including during
-refresh. A new workspace/machine clears list, badge, documents, diagnostics, UI preferences and
+refresh, and its completion refreshes index, detail and document together. A new workspace/machine clears list, badge, documents, diagnostics, UI preferences and
 restoration state immediately. Async generation, view, selection, detail and document guards reject
 obsolete callbacks. Read results after unmount cannot update DOM.
 
@@ -165,7 +171,15 @@ synthetic fixtures. States:
 - `invalid`: supported local checks found malformed content.
 - `unverified`: incomplete listings/reads, unsupported metadata/schema, REMOVED/RENAMED or skip_specs.
 
-Selected-change checks remain automatic on selection. Batch checks start only on click, use the
+Requirement headers are case-insensitive at `Requirement:`; ATX closing markers are stripped; any
+heading ends the normative body, so text under a subheading cannot supply a missing body; a nameless
+requirement is invalid; level-4 headings count as scenarios as in the CLI reader; inline triple
+backticks do not open a fence; fenced example operations do not by themselves force `unverified`.
+Proposal presence and Why/What Changes remain additional panel checks on raw text, not the CLI's
+fence-aware proposal parser.
+
+Selected-change results update only the badge/note slot, so tabs, focus and document nodes survive a
+late async result. Selected-change checks remain automatic on selection. Batch checks start only on click, use the
 same caches and inspectors, and list every finished result with a direct document-navigation
 button. Main specs, cross-file conflicts and custom schema semantics are not checked. Why length
 and missing proposal checks are deliberately stricter than default CLI behavior; uppercase
@@ -180,6 +194,15 @@ All loaded changes/capabilities remain covered, including spec file size/mtime. 
 bounded subsets are sorted consistently with index/detail selection. Auxiliary listing errors and
 truncation are represented in fingerprints. Top-level read failure leaves a stale warning and applies
 bounded backoff (1–4 intervals); manual refresh bypasses it, and changing collection resets it.
+
+A probe that succeeds but is followed by a degraded index read is retried on the next interval even
+when file metadata is unchanged; repeated incomplete reads back off to 2, 4 and then 8 intervals
+while a changed fingerprint or a manual refresh stays immediate. The stamp distinguishes
+`Data read incomplete` (index/detail read failed) from `Update check failed` (probe failed).
+Initial loads and forced reloads share one response sequence, so an older initial response cannot
+replace newer index data, and a same-workspace context replacement while a reload is in flight no
+longer skips refreshing the open detail/document. Reconnecting an element starts a fresh load,
+including the selected detail/document invalidated at disconnect.
 
 Parallelism improves latency without hiding changes; request count is deliberately unchanged.
 Directory-mtime shortcuts, reduced coverage, recursive host API calls and archive walks in normal

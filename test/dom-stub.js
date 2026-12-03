@@ -67,6 +67,22 @@ export function createDomStub() {
       if (node.tag !== "#fragment") node.parent = p;
     }
 
+    insertBefore(node, reference) {
+      const index = reference ? this.children.indexOf(reference) : -1;
+      if (index < 0) return this.appendChild(node);
+      if (node.tag === "#fragment") {
+        for (const child of [...node.children]) {
+          child.parent = this;
+          this.children.splice(this.children.indexOf(reference), 0, child);
+        }
+        node.children = [];
+        return node;
+      }
+      node.parent = this;
+      this.children.splice(index, 0, node);
+      return node;
+    }
+
     appendChild(node) {
       if (typeof node === "string") {
         const t = new Node("text");

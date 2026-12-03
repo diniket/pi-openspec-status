@@ -185,13 +185,23 @@ export function workspaceSummary(changes) {
   return s;
 }
 
-// Regole di validazione OpenSpec 1.15.0 (dist/core/validation/constants.js)
-// riprodotte in sola lettura sui file letti dal pannello.
+// Controlli strutturali limitati, confrontati con OpenSpec 1.17.0.
+// Non sostituiscono il CLI: vedi README per ambito e divergenze.
 const MIN_WHY_LENGTH = 50;
 const MAX_REQUIREMENT_TEXT = 500;
 const DELTA_HEADER = /^##\s+(ADDED|MODIFIED|REMOVED|RENAMED)\s+Requirements\s*$/i;
-const REQUIREMENT_HEADER = /^###\s+Requirement:\s*(.*)$/;
-const SCENARIO_HEADER = /^####\s+Scenario:\s*(.*)$/;
+const REQUIREMENT_HEADER = /^###\s*Requirement:[ \t]*(.*)$/i;
+const SCENARIO_HEADER = /^####\s+/;
+
+function stripClosingHeading(line) {
+  return /^#{1,6}(?:\s|Requirement:)/i.test(line) ? line.replace(/[ \t]+#+[ \t]*$/, "") : line;
+}
+
+// Inline ```command``` does not open a fenced code block.
+function codeFenceMarker(line) {
+  const match = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+  return match && !(match[1][0] === "`" && match[2].includes("`")) ? match : null;
+}
 
 // TTL interno mutabile; seam get/set per i test (gli export ESM non sono
 // assegnabili dall'esterno, quindi il test non puo' fare plugin.ACTIVE_TTL_MS=).
@@ -538,7 +548,7 @@ export function parseTaskItems(content) {
     let fenceChar = "";
     for (let i = 0; i < n; i++) {
       const line = lines[i];
-      const fence = line.match(/^ {0,3}(`{3,}|~{3,})/);
+      const fence = codeFenceMarker(line);
       if (inFence) {
         isFenceLine[i] = true;
         if (fence !== null && fence[1][0] === fenceChar[0] && fence[1].length >= fenceChar.length && /^ {0,3}(`{3,}|~{3,})[ \t]*$/.test(line)) inFence = false;
@@ -872,7 +882,7 @@ async function readSpecList(files, base, detail) {
     }
     if (inner.truncated) out.truncated = true;
     for (const entry of inner.entries || []) {
-      if (entry.type !== "file" || !entry.name.toLowerCase().endsWith(".md")) continue;
+      if (!["file", "symlink"].includes(entry.type) || !entry.name.toLowerCase().endsWith(".md")) continue;
       if (found.length >= MAX_SPEC_FILES) { out.truncated = true; break; }
       found.push({ capability: cap.name, name: entry.name, path: `${base}/specs/${cap.name}/${entry.name}` });
     }
@@ -891,7 +901,7 @@ async function readSpecList(files, base, detail) {
 function outsideCode(content) {
   let marker = null;
   return content.replace(/\r\n/g, "\n").split("\n").map(line => {
-    const fence = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    const fence = codeFenceMarker(line);
     if (marker !== null) {
       if (fence && fence[1][0] === marker[0] && fence[1].length >= marker.length && !fence[2].trim()) marker = null;
       return "";
@@ -915,14 +925,10 @@ export function inspectChangeValidity({ proposalText, hasProposal, specFiles, ha
   } else if (typeof proposalText !== "string") {
     return { state: "unverified", reasons: ["proposal.md not readable"], checked: false };
   } else {
-    // Le sezioni del proposal si cercano sul testo grezzo, come fa il CLI (il
-    // suo parser markdown non esclude i blocchi di codice). Nei file di spec i
-    // fence restano invece esclusi: li' un esempio con "## ADDED Requirements"
-    // o con SHALL farebbe altrimenti risultare conforme una change che il CLI
-    // rifiuta. La severita' nei due versi e' quindi allineata al CLI: nessun
-    // "structure ok" inventato e nessun errore su una change che il CLI accetta.
+    // Extra panel policy, not `openspec validate <change>` semantics.
+    // This historical raw-text check differs from the CLI's proposal parser.
     const section = (heading) => {
-      const found = new RegExp(`^##\\s+${heading}\\s*$`, "im").exec(proposalText);
+      const found = new RegExp(`^##\\s+${heading}(?:[ \\t]+#+)?\\s*$`, "im").exec(proposalText);
       if (found === null) return null;
       return proposalText.slice(found.index + found[0].length).split(/^##\s+/m)[0].trim();
     };
@@ -947,11 +953,9 @@ export function inspectChangeValidity({ proposalText, hasProposal, specFiles, ha
     if (typeof file.content !== "string") {
       return { state: "unverified", reasons: [`${file.path} not readable`], checked: false };
     }
-    if (/^##\s+(REMOVED|RENAMED)\s+Requirements\s*$/im.test(file.content)) return { state: "unverified", reasons: ["REMOVED/RENAMED deltas require OpenSpec CLI validation"], checked: false };
     const rawLines = file.content.replace(/\r\n/g, "\n").split("\n");
-    // Confini di sezione (heading reali) letti senza fence: una heading di
-    // esempio non chiude un requisito o uno scenario.
-    const lines = outsideCode(file.content).split("\n");
+    const lines = outsideCode(file.content).split("\n").map(stripClosingHeading);
+    if (lines.some(line => /^##\s+(REMOVED|RENAMED)\s+Requirements\s*$/i.test(line))) return { state: "unverified", reasons: ["REMOVED/RENAMED deltas require OpenSpec CLI validation"], checked: false };
     let deltas = 0;
     let inDelta = false;
     let requirements = 0;
@@ -981,7 +985,7 @@ export function inspectChangeValidity({ proposalText, hasProposal, specFiles, ha
       }
       const req = REQUIREMENT_HEADER.exec(line);
       if (req !== null) {
-        const title = req[1].trim() || "(untitled)";
+        const title = req[1].trim();
         closeRequirement();
         if (!inDelta) {
           // Il CLI ignora i requisiti fuori da una sezione delta e lo segnala
@@ -992,8 +996,9 @@ export function inspectChangeValidity({ proposalText, hasProposal, specFiles, ha
           warnings.push(`${file.path}: requirement "${title}" is outside a delta section and was ignored`);
           continue;
         }
+        if (!title) invalid.push(`${file.path}: requirement name is missing`);
         requirements++;
-        requirement = { title, text: "", scenarios: 0 };
+        requirement = { title, text: "", scenarios: 0, bodyEnded: false };
         continue;
       }
       if (/^#{1,3}\s/.test(line)) {
@@ -1001,6 +1006,7 @@ export function inspectChangeValidity({ proposalText, hasProposal, specFiles, ha
         requirement = null;
         continue;
       }
+      if (requirement !== null && /^#{1,6}\s/.test(line)) requirement.bodyEnded = true;
       if (SCENARIO_HEADER.test(line)) {
         let end = lineIndex + 1;
         while (end < lines.length && !/^#{1,4}\s/.test(lines[end])) end++;
@@ -1014,7 +1020,7 @@ export function inspectChangeValidity({ proposalText, hasProposal, specFiles, ha
         continue;
       }
       // Solo la prosa del requisito: gli scenari non concorrono al limite.
-      if (requirement !== null && requirement.scenarios === 0) requirement.text += line + "\n";
+      if (requirement !== null && !requirement.bodyEnded) requirement.text += line + "\n";
     }
     closeRequirement();
     if (deltas === 0) {
@@ -1351,7 +1357,7 @@ async function loadState(context, archive = false) {
           state.errors.push(`${ch.name}: ${errMessage(specs.error)}`);
         } else {
           if (specs.truncated) state.truncated = true;
-          artifacts.specs = specs.entries.length > 0 ? "present" : "absent";
+          artifacts.specs = specs.entries.length > 0 ? "present" : specs.truncated ? "unknown" : "absent";
         }
       }
       // tasks.md assente e' uno stato normale ("–" nel pannello), non un
@@ -1518,6 +1524,8 @@ const DOC_TABS = [
 class OpenspecPanelElement extends HTMLElement {
   #context = null;
   #generation = 0;
+  #stateSeq = 0;
+  #resumeOnConnect = false;
   #state = null;
   #shadow = null;
   #nodes = null;
@@ -1529,6 +1537,7 @@ class OpenspecPanelElement extends HTMLElement {
   #detailStatus = "idle"; // idle | loading | ready | error
   #tab = "proposal";
   #specIndex = 0;
+  #specPath = null;
   #doc = null;            // { status, path, content, error }
   #docSeq = 0;
   #detailSeq = 0;         // ordine dei load di dettaglio (una risposta vecchia non vince)
@@ -1538,7 +1547,10 @@ class OpenspecPanelElement extends HTMLElement {
   #timer = null;          // controllo periodico delle modifiche esterne
   #fingerprint = null;    // impronta degli elenchi all'ultima lettura buona
   #validity = null;       // { state, reasons } della change selezionata
-  #probeFailed = false;   // l'ultimo controllo delle modifiche esterne e' fallito
+  #probeFailed = false;   // failed probe or degraded read: retry required
+  #readFailed = false;
+  #readRetryCount = 0;
+  #readRetrySkips = 0;
   #probeSeq = 0;          // ordine delle sonde: vince sempre la piu' recente
   #probing = false;       // una sonda e' in corso (niente richieste concorrenti)
   #restored = false;      // il ripristino da navigation e' gia' stato tentato
@@ -1588,6 +1600,7 @@ class OpenspecPanelElement extends HTMLElement {
   }
 
   _resetSelection() {
+    this.#stateSeq++;
     this._cancelBatch();
     this.#batch = null;
     this.#scrollRestore.clear();
@@ -1608,10 +1621,14 @@ class OpenspecPanelElement extends HTMLElement {
     this.#doc = null;
     this.#tab = "proposal";
     this.#specIndex = 0;
+    this.#specPath = null;
     this.#restored = false;
     this.#validity = null;
     this.#fingerprint = null;
     this.#probeFailed = false;
+    this.#readFailed = false;
+    this.#readRetryCount = 0;
+    this.#readRetrySkips = 0;
   }
 
   // Stato renderizzato (null prima del primo render). Esposto per test/host.
@@ -1634,11 +1651,16 @@ class OpenspecPanelElement extends HTMLElement {
     this._buildSkeleton();
     mountedElements.add(this);
     if (this.#context) runtimeFor(this.#context).owners.add(this);
-    this._refresh();
+    if (this.#resumeOnConnect && this.#context?.files !== undefined) this._reload(this.#context, { silent: true });
+    else this._refresh();
+    this.#resumeOnConnect = false;
     this._startTimer();
   }
 
   disconnectedCallback() {
+    this.#resumeOnConnect = true;
+    this.#stateSeq++;
+    this.#probeSeq++;
     this._cancelBatch();
     this.#batch = null;
     this.#scrollRestore.clear();
@@ -1712,7 +1734,12 @@ class OpenspecPanelElement extends HTMLElement {
       this.#failures = 0;
       this.#nextProbe = 0;
       if (this.#probeFailed) {
-        this.#probeFailed = false;
+        // Retry the first incomplete read next interval; persistent failures
+        // back off, but a changed fingerprint or manual refresh bypasses it.
+        if (this.#readFailed && fingerprint === this.#fingerprint && this.#readRetrySkips > 0) {
+          this.#readRetrySkips--;
+          return;
+        }
         this._reload(ctx, { silent: true });
         return;
       }
@@ -1733,7 +1760,7 @@ class OpenspecPanelElement extends HTMLElement {
     if (this.#nodes === null) return;
     const { stamp } = this.#nodes;
     if (this.#probeFailed) {
-      stamp.textContent = "Update check failed";
+      stamp.textContent = this.#readFailed ? "Data read incomplete" : "Update check failed";
       stamp.title = "Displayed data may be stale. Reload to retry.";
       return;
     }
@@ -1756,6 +1783,8 @@ class OpenspecPanelElement extends HTMLElement {
 
   _markProbeFailed() {
     this.#probeFailed = true;
+    this.#readFailed = false;
+    this.#readRetrySkips = 0;
     this._renderStamp(this.#state);
   }
 
@@ -1850,7 +1879,7 @@ class OpenspecPanelElement extends HTMLElement {
     this._probe(ctx)
       .then(fp => {
         if (fp === null || seq !== this.#probeSeq) return;
-        if (!sameWorkspaceContext(ctx, this.#context)) return;
+        if (!this.isConnected || !sameWorkspaceContext(ctx, this.#context)) return;
         this.#fingerprint = fp;
       })
       .catch(() => {});
@@ -2083,17 +2112,19 @@ class OpenspecPanelElement extends HTMLElement {
 
   _refresh() {
     const ctx = this.#context;
-    if (ctx === null || ctx.files === undefined) return;
+    if (ctx === null || ctx.files === undefined || this.#pending) return;
     this._buildSkeleton();
     const generation = this.#generation;
     const viewSeq = this.#viewSeq;
+    const stateSeq = ++this.#stateSeq;
     loadOpenSpecState(ctx, { archive: this.#mode === "archive" })
       .then(res => {
-        if (!this.isConnected || this.#generation !== generation) return;
+        if (!this.isConnected || this.#generation !== generation || stateSeq !== this.#stateSeq) return;
         if (!sameWorkspaceContext(ctx, this.#context) || viewSeq !== this.#viewSeq) return;
         // L'host reimposta .context a ogni suo render: se lo stato e' lo stesso
         // oggetto (cache hit) non si ricostruisce il DOM.
         if (res.state !== this.#state) {
+          this._recordReadOutcome(res.state);
           const reloadDetail = this.#state !== null && !this.#pending && this.#selected !== null;
           if (this.#state !== null && !this.#pending) {
             // A TTL-driven index refresh must not label an old open document
@@ -2115,7 +2146,7 @@ class OpenspecPanelElement extends HTMLElement {
         }
       })
       .catch(err => {
-        if (!this.isConnected || this.#generation !== generation || viewSeq !== this.#viewSeq || !sameWorkspaceContext(ctx, this.#context)) return;
+        if (!this.isConnected || this.#generation !== generation || stateSeq !== this.#stateSeq || viewSeq !== this.#viewSeq || !sameWorkspaceContext(ctx, this.#context)) return;
         this._renderState({
           kind: "error", changes: [], errors: [], error: `Render error: ${errMessage(err)}`,
           truncated: false, archiveCount: null, scannedAt: new Date().toISOString()
@@ -2159,6 +2190,8 @@ class OpenspecPanelElement extends HTMLElement {
   }
 
   _reload(ctx, { silent }) {
+    const stateSeq = ++this.#stateSeq;
+    this.#probeSeq++;
     const reloadSeq = ++this.#reloadSeq;
     const key = openSpecKey(ctx) + (this.#mode === "archive" ? "|archive" : "");
     const shared = cache.get(key);
@@ -2171,18 +2204,16 @@ class OpenspecPanelElement extends HTMLElement {
     const generation = this.#generation;
     loadOpenSpecState(ctx, { force: true, archive: this.#mode === "archive" })
       .then(res => {
-        if (!this.isConnected || this.#generation !== generation || reloadSeq !== this.#reloadSeq || !sameWorkspaceContext(ctx, this.#context)) return;
+        if (!this.isConnected || this.#generation !== generation || stateSeq !== this.#stateSeq || reloadSeq !== this.#reloadSeq || !sameWorkspaceContext(ctx, this.#context)) return;
         this.#pending = false;
-        // Dati appena riletti: "potrebbe essere vecchio" non e' piu' vero e il
-        // flag non deve forzare un altro reload completo alla prossima sonda
-        // riuscita (refresh manuale riuscito dopo una sonda fallita -> finora
-        // partiva un secondo giro di letture inutile).
-        this.#probeFailed = false;
+        this._recordReadOutcome(res.state);
         this._setBusy(false);
         this._refreshFingerprint(ctx);
         // Le cache del workspace sono state svuotate: il dettaglio aperto va
         // riletto, altrimenti resterebbe a schermo il contenuto precedente.
         this.#detail = null;
+        this.#detailSeq++;
+        this.#docSeq++;
         this.#validitySeq++;
         this.#validity = null;
         this.#detailStatus = this.#selected === null ? "idle" : "loading";
@@ -2191,14 +2222,29 @@ class OpenspecPanelElement extends HTMLElement {
         if (this.#selected !== null) this._openChange(this.#selected, { keepTab: true });
       })
       .catch(err => {
-        if (!this.isConnected || this.#generation !== generation || reloadSeq !== this.#reloadSeq || !sameWorkspaceContext(ctx, this.#context)) return;
+        if (!this.isConnected || this.#generation !== generation || stateSeq !== this.#stateSeq || reloadSeq !== this.#reloadSeq || !sameWorkspaceContext(ctx, this.#context)) return;
         this.#pending = false;
+        this.#probeFailed = true;
         this._setBusy(false);
         this._renderState({
           kind: "error", changes: [], errors: [], error: `Refresh failed: ${errMessage(err)}`,
           truncated: false, archiveCount: null, scannedAt: null,
         });
       });
+  }
+
+  _recordReadOutcome(state) {
+    const lostProject = state.kind === "not-found"
+      && (this.#probeFailed || ["ready", "no-active", "error"].includes(this.#state?.kind));
+    this.#probeFailed = state.kind === "error" || state.errors.length > 0 || lostProject;
+    this.#readFailed = this.#probeFailed;
+    if (this.#readFailed) {
+      this.#readRetrySkips = 2 ** this.#readRetryCount - 1;
+      this.#readRetryCount = Math.min(3, this.#readRetryCount + 1);
+    } else {
+      this.#readRetryCount = 0;
+      this.#readRetrySkips = 0;
+    }
   }
 
   _setBusy(busy) {
@@ -2255,6 +2301,8 @@ class OpenspecPanelElement extends HTMLElement {
       this.#detail = null;
       this.#detailStatus = "idle";
       this.#doc = null;
+      this.#specPath = null;
+      this._persistSelection();
     }
 
     body.textContent = "";
@@ -2424,7 +2472,7 @@ class OpenspecPanelElement extends HTMLElement {
     try {
       nav.set(NAV_CHANGE, this.#selected, { replace: true });
       nav.set(NAV_TAB, this.#selected === null ? undefined : this.#tab, { replace: true });
-      nav.set(NAV_SPEC, this.#selected === null || this.#tab !== "specs" ? undefined : String(this.#specIndex), { replace: true });
+      nav.set(NAV_SPEC, this.#selected === null || this.#tab !== "specs" ? undefined : (this.#specPath ?? String(this.#specIndex)), { replace: true });
     } catch { /* host senza navigazione scrivibile (o chiave non valida): nessuna persistenza */ }
   }
 
@@ -2442,8 +2490,12 @@ class OpenspecPanelElement extends HTMLElement {
     const tab = typeof query[NAV_TAB] === "string" ? query[NAV_TAB] : "proposal";
     this.#selected = name;
     this.#tab = DOC_TABS.some(t => t.key === tab) ? tab : "proposal";
-    const specIndex = Number.parseInt(typeof query[NAV_SPEC] === "string" ? query[NAV_SPEC] : "0", 10);
-    this.#specIndex = Number.isFinite(specIndex) && specIndex >= 0 ? specIndex : 0;
+    const savedSpec = typeof query[NAV_SPEC] === "string" ? query[NAV_SPEC] : "0";
+    const legacyIndex = /^\d+$/.test(savedSpec) ? Number(savedSpec) : 0;
+    this.#specIndex = Number.isSafeInteger(legacyIndex) ? legacyIndex : 0;
+    // Navigation supplies only a selector: it is resolved against the host
+    // listing and never passed straight to readFile.
+    this.#specPath = /^\d+$/.test(savedSpec) ? null : savedSpec;
     this.#detail = null;
     this.#detailStatus = "loading";
     this.#doc = null;
@@ -2467,6 +2519,7 @@ class OpenspecPanelElement extends HTMLElement {
     if (!keepTab) {
       this.#tab = "proposal";
       this.#specIndex = 0;
+      this.#specPath = null;
       this.#doc = null;
     }
     this._persistSelection();
@@ -2485,6 +2538,7 @@ class OpenspecPanelElement extends HTMLElement {
         if (!sameWorkspaceContext(ctx, this.#context) || this.#selected !== name) return;
         this.#detail = detail;
         this.#detailStatus = detail.state === "error" ? "error" : "ready";
+        this._resolveSpecSelection();
         this.#validity = null;
         this._renderDetailOnly();
         this._openTab(this.#tab);
@@ -2509,9 +2563,9 @@ class OpenspecPanelElement extends HTMLElement {
       .then(result => {
         if (!this.isConnected || seq !== this.#validitySeq || !sameWorkspaceContext(ctx, this.#context) || this.#selected !== name || this.#detail !== detail) return;
         this.#validity = result;
-        // Il badge di validita' sta sulla card: si ridisegna la lista, non solo
-        // il dettaglio.
-        this._renderState(this.#state);
+        // Update badge/notes only: rebuilding tabs and document here would
+        // drop keyboard focus while the user is reading or navigating.
+        this._renderValidity();
       })
       .catch(() => {});
   }
@@ -2533,6 +2587,28 @@ class OpenspecPanelElement extends HTMLElement {
       const current = this.#nodes.body.querySelector("#openspec-detail");
       if (current !== null) current.replaceWith(this._detailNode());
     });
+  }
+
+  _renderValidity() {
+    const body = this.#nodes.body;
+    const toggle = body.querySelector(".change--selected .os-change-toggle");
+    if (toggle !== null) {
+      const badge = this._validityBadge(this.#validity.state);
+      toggle.querySelector(".os-validity")?.remove();
+      // Same slot as _changeCard: before the task count.
+      const tasks = toggle.querySelector(".tasks");
+      if (tasks === null) toggle.append(badge); else toggle.insertBefore(badge, tasks);
+    }
+    body.querySelector(".os-validity-slot")?.replaceWith(this._validityNotesNode());
+  }
+
+  _resolveSpecSelection() {
+    if (this.#detail?.state !== "ready" || ["error", "unknown"].includes(this.#detail.specs.state)) return;
+    const files = this.#detail.specs.files;
+    const index = this.#specPath === null ? this.#specIndex : files.findIndex(file => file.path === this.#specPath);
+    this.#specIndex = index >= 0 && index < files.length ? index : 0;
+    this.#specPath = files[this.#specIndex]?.path ?? null;
+    this._persistSelection();
   }
 
   _docPathFor(tabKey) {
@@ -2568,10 +2644,14 @@ class OpenspecPanelElement extends HTMLElement {
       wrap.append(err);
     }
 
-    // Validita': riga discreta, con motivi e avvisi consultabili a richiesta.
-    // Gli avvisi non cambiano il verdetto ma non vanno nascosti: sono le
-    // differenze "non bloccanti" del CLI (req. fuori da una sezione delta, testo
-    // molto lungo) e senza questa riga sparirebbero senza traccia.
+    wrap.append(this._validityNotesNode(), this._tabsNode(), this._tabPanelNode());
+    return wrap;
+  }
+
+  _validityNotesNode() {
+    const wrap = this._el("div", "os-validity-slot");
+    // Stable slot: an async structural result must not replace tabs, document
+    // nodes or focus. It also states why a check stayed unverified.
     if (this.#validity !== null) {
       const reasons = Array.isArray(this.#validity.reasons) ? this.#validity.reasons : [];
       const warnings = Array.isArray(this.#validity.warnings) ? this.#validity.warnings : [];
@@ -2599,7 +2679,7 @@ class OpenspecPanelElement extends HTMLElement {
       }
     }
 
-    wrap.append(this._tabsNode(), this._tabPanelNode());
+    wrap.hidden = wrap.children.length === 0;
     return wrap;
   }
 
@@ -2650,8 +2730,8 @@ class OpenspecPanelElement extends HTMLElement {
     }
     if (state !== "present" && state !== "loading") {
       const mark = this._el("span", "os-tab-state");
-      mark.textContent = state === "error" ? "!" : "\u2013";
-      mark.title = state === "error" ? "read error" : "absent";
+      mark.textContent = state === "error" ? "!" : state === "unknown" ? "?" : "\u2013";
+      mark.title = state === "error" ? "read error" : state === "unknown" ? "availability unknown" : "absent";
       frag.append(mark);
     }
     return frag;
@@ -2690,7 +2770,6 @@ class OpenspecPanelElement extends HTMLElement {
 
   _openTab(tabKey, options = {}) {
     this.#tab = tabKey;
-    if (tabKey !== "specs") this.#specIndex = 0;
     this._persistSelection();
     const panel = this._tabPanelNode();
     const current = this.#nodes.body.querySelector("#openspec-tabpanel");
@@ -2882,6 +2961,7 @@ class OpenspecPanelElement extends HTMLElement {
     if (specs.files.length === 0) return; // gestito da _fillTabPanel
     // Il file selezionato puo' essere sparito (change modificata nel frattempo).
     if (this.#specIndex >= specs.files.length) this.#specIndex = 0;
+    this.#specPath = specs.files[this.#specIndex]?.path ?? null;
     const nav = this._el("nav", "os-spec-nav");
     nav.setAttribute("aria-label", "Spec files");
     specs.files.forEach((file, index) => {
@@ -2892,6 +2972,7 @@ class OpenspecPanelElement extends HTMLElement {
       button.setAttribute("aria-current", index === this.#specIndex ? "true" : "false");
       button.addEventListener("click", () => {
         this.#specIndex = index;
+        this.#specPath = file.path;
         this.#doc = null;
         this._persistSelection();
         this._renderTabPanelContent();

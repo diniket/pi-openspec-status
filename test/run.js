@@ -1330,7 +1330,7 @@ describe("migliorie: persistenza della selezione", () => {
     await wait(8);
     assert.strictEqual(nav.query["os-change"], "x");
     assert.strictEqual(nav.query["os-tab"], "specs");
-    assert.strictEqual(nav.query["os-spec"], "1");
+    assert.strictEqual(nav.query["os-spec"], "openspec/changes/x/specs/beta/spec.md");
     first.disconnectedCallback();
 
     // "ritorno" dal pannello Files: nuovo elemento, stesso stato di navigazione
