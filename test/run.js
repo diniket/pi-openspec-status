@@ -1330,7 +1330,7 @@ describe("migliorie: persistenza della selezione", () => {
     await wait(8);
     assert.strictEqual(nav.query["os-change"], "x");
     assert.strictEqual(nav.query["os-tab"], "specs");
-    assert.strictEqual(nav.query["os-spec"], "1");
+    assert.strictEqual(nav.query["os-spec"], "openspec/changes/x/specs/beta/spec.md");
     first.disconnectedCallback();
 
     // "ritorno" dal pannello Files: nuovo elemento, stesso stato di navigazione
@@ -2219,7 +2219,7 @@ describe("review follow-up: validazione allineata al CLI", () => {
     assert.equal(result.state, "invalid");
   });
 
-  test("un ## Why dentro un blocco di codice e' trattato come il CLI", () => {
+  test("il controllo aggiuntivo del proposal conserva la ricerca sul testo grezzo", () => {
     // Il CLI individua le sezioni del proposal testualmente: un Why fenced viene
     // accettato. Il plugin non deve dire "structure!" su una change che il CLI
     // accetta (nessun falso giudizio di non conformita').

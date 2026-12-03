@@ -8,7 +8,8 @@ Everything you need to change this plugin without rediscovering the same things 
 src/pi-web-plugin.js    the whole plugin, one file, no imports
 dist/pi-web-plugin.js   byte-identical copy of src, this is what PI WEB serves
 scripts/build.mjs       copies src -> dist, nothing else
-test/run.js             96 test definitions (86 baseline + 10 regressions)
+test/run.js             baseline and historical regression tests
+test/review-regressions.js  synthetic regressions for the current review
 test/dom-stub.js        minimal DOM (elements, shadow roots, querySelector)
 test/fs-mock.js         in-memory workspace file API + context factory
 fixtures/               on-disk sample workspaces, read by createFsFromDir()
@@ -20,7 +21,7 @@ a browser, which is why there are no imports and no build step beyond copying.
 ## Commands
 
 ```bash
-node --test test/run.js      # run the suite
+npm test                    # run both test files
 node scripts/build.mjs       # regenerate dist/ after editing src
 ```
 
@@ -71,21 +72,25 @@ loaded once. That is by design, not a bug.
 
 ## Caching model
 
-Caches, all keyed `machine.id:workspace.id` (documents also by path):
+The workspace key is `JSON.stringify([machine.id, workspace.id])`, not a colon-joined
+string. Partial contexts receive a unique key by object identity. Child-cache keys append
+`|` and the change name or document path:
 
 | cache | holds | TTL |
 | --- | --- | --- |
 | `cache` | the panel's OpenSpec state (list + task counts) | 30 s (`ACTIVE_TTL_MS`) |
 | `detailCache` | artifacts + spec file list of one change | 60 s (`DETAIL_TTL_MS`) |
-| `docCache` | the text of one document | 60 s (`DETAIL_TTL_MS`) |
+| `docCache` | the text of one document | 60 s (`DETAIL_TTL_MS`), 30 s for index task reads |
+| `validationCache` | one selected change's structural result | 60 s (`DETAIL_TTL_MS`) |
 
 Rules that matter:
 
 - Entries still in flight have `loadedAt === 0` and must **never** be pruned; pruning
   filters on `loadedAt > 0` for that reason.
 - Concurrent calls coalesce onto the in-flight promise.
-- It is pruned to `CACHE_MAX_ENTRIES` (16); earlier variants had no pruning at all and grew
-  one entry per workspace visited, which was a real leak.
+- The index is pruned toward `CACHE_MAX_ENTRIES` (16) workspace entries. Child caches
+  (`detailCache`, `docCache`, `validationCache`) are pruned toward 256 entries and expire
+  after ten minutes; in-flight child reads are preserved.
 
 **Session-row labels do not render.** A `sessionLabels` contribution whose item is
 `{ type: "render", render: () => html`<my-element>` }` reaches the row as an **empty
@@ -144,11 +149,13 @@ was OpenSpec, so the whole row was removed together with its cache and helpers.
 ## Dashboard data flow
 
 Selecting a change loads its *detail* (one listing of the change directory plus one listing
-per spec capability, capped at `MAX_SPEC_FILES`). Document text is fetched only when its tab
-is opened, through `loadDoc`, and cached by path. `clearWorkspaceCaches()` drops all three
-caches for a workspace, and both the header button and the host invalidation path go through
-it before reloading — that is why the panel can show `Loading…` instead of the previous
-content, and never old text dressed up as fresh.
+per spec capability, capped at `MAX_SPEC_FILES`). Text is fetched through `loadDoc` when
+needed by a document tab, the task index or structural validation, and cached by path.
+`clearWorkspaceCaches()` drops all four caches for a workspace. Both the header button
+and host invalidation go through it before reloading. On completion, index, detail and
+open document are refreshed together; the document shows `Loading…` until its new read
+finishes. Initial loads and forced reloads share a response sequence, so an obsolete
+initial response cannot replace newer data.
 
 Absence and read failure are separate states: the directory listing says whether a document
 exists, so `proposal.md` missing is `absent` while a failing read of an existing file is
@@ -173,7 +180,10 @@ interactive element has a `:focus-visible` outline.
 
 While mounted and visible the panel runs one `setInterval` (`EXTERNAL_CHECK_MS`, 60 s). It only
 reads directory listings (name, size, mtime) for the active changes and their spec folders and
-compares a fingerprint: identical fingerprint means no request and no render. A different one
+compares a fingerprint: identical fingerprint means no content request and no render unless
+an earlier read failed. An incomplete read is retried at the next successful probe; repeated
+read failures back off to 2, 4 and then 8 polling intervals. New file metadata and manual
+refresh bypass that delay. A different fingerprint
 calls the same `_reload` as the header button, which keeps selection, tab and document. Timers
 are cleared in `disconnectedCallback`, the check is skipped when the document is hidden and a
 second check cannot overlap the first (`#probing`). Host `workspace.files` invalidations remain
@@ -182,7 +192,12 @@ report.
 
 Selection survives a tool switch through `context.navigation` (contribution-scoped query):
 `os-change`, `os-tab`, `os-spec` are written with `replace: true` and read back when the panel
-mounts. Keys must match the host's `^[a-z][a-z0-9.-]*$` rule: PI WEB 1.202611.0 rejects
+mounts. `os-spec` stores the workspace-relative file path, so inserting or reordering specs
+does not change the selected document. Legacy numeric bookmarks are still accepted and
+migrated after listing the specs. A query path is matched against that verified listing,
+never passed directly to the file API; a missing file falls back to the first listed spec.
+A failed detail/specs listing does not erase the saved path. Keys must match the host's
+`^[a-z][a-z0-9.-]*$` rule: PI WEB 1.202611.0 rejects
 anything else (`Invalid contribution navigation key`) and the panel swallows the error, so a
 camelCase key silently disables persistence — the value ends up in the address bar as
 `openspec-status.openspec-status--os-change`. The test DOM stub enforces the same rule.
@@ -193,17 +208,26 @@ In-flight loads compare `machine` + `workspace` (`sameWorkspaceContext`), not th
 the context object: the host builds a new object on every render, and an identity check
 discarded perfectly good responses, leaving the detail or the document on `Loading…`
 forever. The anti-contamination guarantee is unchanged — a different workspace still cannot
-write over the panel.
+write over the panel. Reconnecting the same element starts a fresh load, including its
+selected detail/document, because disconnect has invalidated their pending responses.
+Validation results update only badge/note nodes: tabs, keyboard focus and the displayed
+document are not replaced by a late structural-check result.
 
-`inspectChangeValidity()` mirrors the *structural* rules of `openspec validate` 1.15.0 that can
-be checked from the files the panel already reads (the badge says `structure ok`, never
-"valid", because a full CLI run also validates the main specs and is not performed here): `## Why` (≥ 50 characters), `## What Changes`, at least
-one delta with a `## ADDED/MODIFIED/REMOVED/RENAMED Requirements` header, at least one
-`### Requirement:` block per spec file, each requirement with
-SHALL/MUST and at least one `#### Scenario:`. Too-long requirement text is treated as a warning,
-like the CLI does. Missing artifacts are `incomplete`, non-conforming artifacts are `invalid`,
-and anything not readable is `unverified` — never a guess. It runs once per selected change
-(one or two extra reads, cached with `DETAIL_TTL_MS`), not on every render.
+`inspectChangeValidity()` performs a subset of the structural checks, compared with the
+installed OpenSpec 1.17.0 readers. The badge says `structure ok`, not full CLI validity.
+ADDED/MODIFIED deltas need named requirements, normative body text containing SHALL/MUST,
+and a nonempty level-four scenario body. Requirement names are case-insensitive at the
+`Requirement:` prefix; ATX closing markers are stripped from headings. Any heading ends
+the normative body, so text beneath a subheading cannot supply a missing requirement body.
+REMOVED/RENAMED operations and `skip_specs` remain deferred to the CLI. Fenced example
+operations do not disable otherwise supported checks.
+
+The proposal checks (`## Why` with at least 50 characters, nonempty `## What Changes`)
+are additional panel rules, not rules of `openspec validate <change>`. They deliberately
+search raw proposal text; the CLI's separate proposal parser is fence-aware. Long requirement
+text is a warning. Missing artifacts are `incomplete`, non-conforming artifacts are `invalid`,
+and unreadable input is `unverified`. Validation is cached with `DETAIL_TTL_MS` and reads the
+proposal, all listed spec documents and optional metadata; it is not a full CLI invocation.
 
 ## Regression checks added after review
 
@@ -254,8 +278,11 @@ See [review follow-up](REVIEW-FOLLOWUP-2026-11-12.md) for the evidence behind ea
   writes `#fingerprint` or decides a reload, so a slow probe cannot overwrite a newer
   fingerprint (a stale write used to cost one extra full reload).
 - **The stale warning is state, not text.** `#probeFailed` is rendered by `_renderStamp()`
-  on every render and cleared only when data has actually been re-read, so it no longer
-  disappears on a click and no longer forces a redundant reload after a manual refresh.
+  on every render. It clears only after a successful index read. A degraded index (read
+  errors or disappearance of a previously readable project) is retried at the next
+  successful probe even when the file metadata has not changed. Repeated read failures
+  use the bounded backoff described above; the stamp distinguishes `Data read incomplete`
+  from a failed metadata probe (`Update check failed`).
 - **Anomalous entries are skipped.** `safeList()` drops entries whose name is not a single
   path component (or whose type is missing), marks the listing `truncated` and continues;
   a broken response shape (`entries` not an array) stays an error.

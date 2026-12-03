@@ -68,7 +68,11 @@ Per installazione e comandi usa le istruzioni sopra: pacchetto npm `pi-openspec-
 Directory/file responses that cannot be verified are reported as unknown or read errors.
 Truncated task documents explicitly label their partial totals. A failed background check
 marks the displayed data as potentially stale, keeps that warning visible across re-renders,
-and retries on the next polling interval. An auxiliary directory that cannot be listed
+and retries on the next polling interval. The same retry applies when a probe succeeds but
+the subsequent index read fails, even if file metadata does not change again. Persistent read
+failures back off to 2, 4 and 8 polling intervals; manual refresh and new file changes bypass
+the delay. Initial loads
+and forced refreshes share response ordering, so an older request cannot replace newer data. An auxiliary directory that cannot be listed
 (`archive`, `specs/`, a capability folder) marks that part of the change fingerprint as
 unreadable instead of disabling the check; only an unreadable `openspec/changes` listing
 counts as a failed check. Workspace switches clear the rendered panel immediately, so data
@@ -76,21 +80,31 @@ from the previous workspace is never displayed while the new listing loads.
 
 Anomalous directory entries (names that are not a single path component, missing type) are
 skipped instead of hiding the whole folder, and the listing is then reported as incomplete:
-what could not be listed stays **unknown** and never becomes **absent**.
+what could not be listed stays **unknown** and never becomes **absent**, including the index
+and document-tab labels. Symlink spec files are read through the host API like other linked
+artifacts; workspace containment remains the host's responsibility.
+
+Spec selection is stored by file path, not list position, and survives insertion/reordering.
+Old numeric bookmarks remain supported. Structural-check results update only their badges
+and notes, without replacing the document or interrupting keyboard focus.
 
 The local structure check handles proposal sections and ADDED/MODIFIED requirement
 blocks outside fenced examples. REMOVED/RENAMED deltas and `skip_specs` metadata are
 reported as **unverified**: use the OpenSpec CLI for their full semantics. It does not
 check existing main specs, schema-specific artifacts, or cross-file conflicts.
 
-Alignment with the OpenSpec CLI (verified against `openspec validate` 1.17.0 on 99 real
-changes in eight repositories, all agreeing): a scenario whose body is a fenced code block
-is content, requirements outside a delta section are **warnings** (the CLI ignores them),
-and proposal sections are located textually as the CLI does. The check remains stricter
-than default `openspec validate` where the CLI only warns: a missing SHALL/MUST is an
-error (like `openspec validate --strict`), and a `Why` section shorter than 50 characters
-or a missing `proposal.md` are reported as well. Those are the only known divergences and
-they never make an invalid change look valid.
+The historical comparison with `openspec validate` 1.17.0 agreed on 99 changes from eight
+repositories; that corpus is not proof of equivalence for all inputs. Current regression
+tests additionally cover nameless requirements, normative text hidden beneath subheadings,
+case-insensitive requirement prefixes, ATX closing markers and fenced example operations.
+A scenario whose body is a fenced code block counts as content. Inline triple-backtick
+spans do not open a code fence or hide later tasks or delta headers.
+
+The check is deliberately stricter where the default CLI only warns: missing SHALL/MUST
+is an error (as with `--strict`). Proposal presence and the textual `Why`/`What Changes`
+checks are extra panel rules, not rules of `openspec validate <change>`; the panel's raw-text
+proposal check also differs from the CLI's separate fence-aware proposal parser. This is a
+limited structural check, not a guarantee of CLI acceptance. Use the CLI for the full result.
 
 An optional real-browser smoke check is available as `python scripts/browser-smoke.py`
 with Python Playwright and `/usr/bin/chromium` installed. It serves the checkout locally,
