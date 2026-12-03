@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.1 — review hardening (unreleased to npm)
+## 0.2.1 — 2026-12-03 review hardening
 
 Ports the independent review fixes without dropping 0.2.0 features:
 
