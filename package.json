@@ -38,7 +38,7 @@
   },
   "scripts": {
     "build": "node scripts/build.mjs",
-    "test": "node --test test/run.js test/experience.js test/review-regressions.js",
+    "test": "node --test test/run.js test/experience.js test/review-regressions.js test/badge-detection.js",
     "benchmark": "node scripts/benchmark.mjs"
   },
   "files": [

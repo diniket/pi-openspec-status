@@ -9,11 +9,20 @@
 //   ES module dal gateway PI WEB.
 // - Cache per workspace (16 entry / 10 min) con coalescing dei fetch in
 //   flight e TTL 30 s; refresh su onInvalidate (host) e su cambio workspace.
+// - Il badge vive fuori dal pannello: un rilevatore indipendente popola la
+//   cache quando il host rivaluta badge() e chiede un render del workspace
+//   (host.requestRender) quando il valore cambia, cosi' il conteggio compare
+//   senza aprire il pannello e senza cliccare.
 // - Stato per artefatto: present / absent / unknown (lettura non riuscita).
 //
-// API usate (verificate su PI WEB 1.202611.0, dist/plugin-api.d.ts):
+// API usate (verificate su PI WEB 1.202611.7, dist/plugin-api.d.ts):
 //   - workspacePanels: { id, title, icon, order, badge, visible,
 //     onInvalidate, invalidationResources, render }
+//   - badge(context) => string | number | TemplateResult | undefined;
+//     SINCRONA: il host la richiama a ogni render del workspace e ne mostra
+//     il risultato nel tab strip (numero o stringa).
+//   - host: WorkspaceHost -> host.requestRender(): render del workspace, e'
+//     la via del contratto per far rivalutare badge() (niente patch del host).
 //   - render(context) => TemplateResult, context: WorkspacePanelContextV5
 //     (machine, workspace, state, files, host, ...)
 //   - files.listFiles(path[, {signal}]) -> { entries, scannedAt, truncated }
@@ -28,8 +37,9 @@
 //   4. renderer Markdown (renderMarkdown)   sezione "Markdown minimale"
 //   5. dettaglio change + documenti         detailCache / docCache / loadDoc
 //   6. stato del pannello (loadOpenSpecState)
-//   7. elemento del pannello                class OpenspecPanelElement
-//   8. entry del plugin (activate)          in fondo
+//   7. rilevamento badge, indipendente dal pannello (sezione "Rilevamento")
+//   8. elemento del pannello                class OpenspecPanelElement
+//   9. entry del plugin (activate)          in fondo
 // ============================================================================
 
 const CHANGES_DIR = "openspec/changes";
@@ -83,15 +93,28 @@ function runtimeFor(context) {
 }
 function releaseWorkspace(context, owner) {
   if (!context) return;
-  const r = runtimes.get(openSpecKey(context));
+  const key = openSpecKey(context);
+  const r = runtimes.get(key);
   if (!r) return;
   r.owners.delete(owner);
   if (r.owners.size) return;
-  r.closed = true;
-  runtimes.delete(openSpecKey(context));
-  for (const cancel of [...r.requests]) cancel();
-  clearWorkspaceCaches(openSpecKey(context));
-  probeFlights.delete(openSpecKey(context));
+  closeWorkspaceRuntime(key);
+}
+// Chiude il runtime di un workspace senza proprietari: annulla le richieste in
+// corso e libera dettaglio, documenti e validazione (appartengono al pannello).
+// L'indice invece resta in cache: e' la sorgente del badge, che vive anche a
+// pannello chiuso, e ha gia' TTL (30 s) e tetti propri (16 workspace / 10 min).
+// Scartarlo faceva sparire il conteggio dal tab strip a ogni cambio di tool,
+// finche' il rilevatore non aveva riletto.
+function closeWorkspaceRuntime(key) {
+  const r = runtimes.get(key);
+  if (r !== undefined) {
+    r.closed = true;
+    runtimes.delete(key);
+    for (const cancel of [...r.requests]) cancel();
+  }
+  probeFlights.delete(key);
+  clearWorkspaceCaches(key, { index: false });
 }
 // A shared request belongs to the workspace, never to its first panel.
 function readContext(context) {
@@ -1467,7 +1490,10 @@ function unknownTasks() {
 // Cache pubblica + coalescing
 // ───────────────────────────────────────────────────────────────────────────
 function makeCacheEntry() {
-  return { state: null, loadedAt: 0, inFlight: null };
+  // startedAt: quando e' partita l'ultima lettura dell'indice. Serve al
+  // rilevatore del badge per non duplicare una rilettura che ha gia' visto
+  // l'invalidazione (vedi detectOpenSpec).
+  return { state: null, loadedAt: 0, startedAt: 0, inFlight: null };
 }
 
 // Ritorna una Promise di { state, cacheHit }: cacheHit=true se la cache era
@@ -1492,6 +1518,7 @@ export function loadOpenSpecState(context, options = {}) {
   // un nuovo richiamo (anche force) riparte un fetch fresco.
   if (entry.inFlight !== null) return entry.inFlight;
   if (force) entry.forcedAt = Date.now();
+  entry.startedAt = Date.now();
   entry.inFlight = doLoad(context, archive)
     .then(state => {
       entry.state = state;
@@ -1502,6 +1529,211 @@ export function loadOpenSpecState(context, options = {}) {
       entry.inFlight = null;
     });
   return entry.inFlight;
+}
+
+// ───────────────────────────────────────────────────────────────────────────
+// Rilevamento indipendente dal pannello (cache del badge)
+//
+// Il host rivaluta `badge(context)` a ogni render del workspace e ne mostra il
+// risultato nel tab strip, anche con il pannello chiuso. La callback pero' e'
+// sincrona: non puo' attendere una lettura dei file. Prima di questa sezione il
+// rilevamento era un effetto collaterale del montaggio del pannello, quindi il
+// badge restava vuoto finche' l'utente non apriva la scheda OpenSpec.
+//
+// Qui il rilevamento e' separato dal ciclo di vita del pannello:
+//   - badge() del host            → se la cache e' fredda o scaduta avvia una
+//     lettura (deferita a un tick successivo: badge() non fa I/O);
+//   - lettura risolta             → se il valore mostrato cambia chiede un
+//     render del workspace con `host.requestRender()`, la sola via prevista dal
+//     contratto v5 per far rivalutare badge() (nessun patch del host, nessun
+//     accesso al suo DOM);
+//   - onInvalidate (workspace.files) → rilegge subito anche a pannello chiuso.
+//
+// Valori del badge, per distinguere i tre stati:
+//   OpenSpec assente             → nessun badge (undefined)
+//   presente, nessuna change     → 0
+//   presente con N change attive → N
+// Una lettura fallita non mostra un numero: "sconosciuto" non e' "assente", ma
+// il tab strip non ha spazio per un errore (il pannello lo mostra in chiaro).
+//
+// Costi e garanzie: si riusa la cache per workspace (TTL 30 s, 16 entry) e il
+// coalescing su `inFlight`; il rilevatore avvia al massimo una lettura per
+// workspace per finestra TTL, non fa polling e non parte a documento nascosto.
+// Un token per workspace lo rende proprietario del runtime condiviso solo per
+// la durata della lettura: se il pannello si smonta nel frattempo la richiesta
+// non viene annullata e i due percorsi non si duplicano.
+// ───────────────────────────────────────────────────────────────────────────
+const BADGE_MAX_TRACKED = 64;
+const badgeShown = new Map();        // key -> ultimo valore mostrato dal host
+const badgeHosts = new Map();        // key -> host del context piu' recente
+const badgeOwners = new Map();       // key -> token stabile del rilevatore
+const lastDetectionAt = new Map();   // key -> inizio dell'ultima lettura avviata
+const invalidatedAt = new Map();     // key -> ultima invalidazione del host
+const forcedReads = new Map();       // key -> { context, timer } in coda
+const pendingDetections = new Map(); // key -> context, al piu' uno per tick
+let detectionFlushScheduled = false;
+let activeBadgeKey = null;           // workspace che il host sta mostrando
+
+function trackBadge(map, key, value) {
+  map.set(key, value);
+  while (map.size > BADGE_MAX_TRACKED) map.delete(map.keys().next().value);
+}
+
+function badgeValueForState(state) {
+  if (state === null || state === undefined) return undefined;
+  if (state.kind === "no-active") return 0;
+  if (state.kind !== "ready" || !Array.isArray(state.changes)) return undefined;
+  return state.changes.length;
+}
+
+function badgeSignature(value) {
+  return value === undefined ? "" : String(value);
+}
+
+function cacheEntryFor(key) {
+  const entry = cache.get(key);
+  return entry === undefined ? null : entry;
+}
+
+function cacheIsFresh(entry) {
+  return entry !== null && entry.state !== null && entry.loadedAt > 0
+    && Date.now() - entry.loadedAt < ACTIVE_TTL_MS;
+}
+
+// Il rilevatore lavora solo su un contesto completo: durante l'hydration del
+// host `workspace` puo' esistere senza `machine` o senza `files`, e una chiave
+// anonima non e' un workspace da leggere.
+function canDetect(context) {
+  return context !== null && typeof context === "object"
+    && context.files !== undefined
+    && context.machine?.id != null && context.workspace?.id != null;
+}
+
+// Fuori dal ciclo di render del host: setTimeout, non microtask, perche'
+// requestRender tocca uno stato reattivo di PI WEB.
+function later(run) {
+  if (typeof setTimeout === "function") setTimeout(run, 0);
+  else Promise.resolve().then(run);
+}
+
+function scheduleDetection(context) {
+  if (!canDetect(context)) return;
+  if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+  const key = openSpecKey(context);
+  const entry = cacheEntryFor(key);
+  if (cacheIsFresh(entry)) return;
+  if (entry !== null && entry.inFlight !== null) return;   // gia' in corso
+  if (Date.now() - (lastDetectionAt.get(key) ?? 0) < ACTIVE_TTL_MS) return;
+  pendingDetections.set(key, context);
+  if (detectionFlushScheduled) return;
+  detectionFlushScheduled = true;
+  later(flushDetections);
+}
+
+function flushDetections() {
+  detectionFlushScheduled = false;
+  const batch = [...pendingDetections];
+  pendingDetections.clear();
+  for (const [key, context] of batch) void detectOpenSpec(key, context);
+}
+
+function badgeOwner(key) {
+  let owner = badgeOwners.get(key);
+  if (owner === undefined) {
+    owner = Object.freeze({ badge: key });
+    trackBadge(badgeOwners, key, owner);
+  }
+  return owner;
+}
+
+async function detectOpenSpec(key, context, { force = false } = {}) {
+  if (!canDetect(context)) return;
+  const entry = cacheEntryFor(key);
+  const since = Date.now() - (lastDetectionAt.get(key) ?? 0);
+  if (force) {
+    // Una lettura partita DOPO l'invalidazione descrive gia' lo stato nuovo
+    // (tipico: il pannello ha riletto nel frattempo): niente duplicati. A parita'
+    // di millisecondo non ci si fida e si rilegge.
+    const invalidated = invalidatedAt.get(key) ?? 0;
+    if (entry !== null && entry.startedAt > invalidated) return;
+    if (since < FORCE_MIN_INTERVAL_MS) return;
+    lastDetectionAt.set(key, Date.now());
+    // Il host ha dichiarato cambiati i file: dettaglio, documenti e
+    // validazione non vanno riusati. Stessa scelta di `_reload`.
+    clearWorkspaceCaches(key);
+  } else {
+    if (cacheIsFresh(entry)) return;
+    if (entry !== null && entry.inFlight !== null) return;   // coalescing
+    if (since < ACTIVE_TTL_MS) return;
+    lastDetectionAt.set(key, Date.now());
+  }
+  const runtime = runtimeFor(context);
+  const owner = badgeOwner(key);
+  runtime.owners.add(owner);
+  try {
+    const res = await loadOpenSpecState(context, force ? { force: true } : undefined);
+    publishBadge(key, res.state);
+  } catch {
+    // loadState non propaga: un guasto resta uno stato "error" in cache.
+  } finally {
+    runtime.owners.delete(owner);
+    if (runtime.owners.size === 0) closeWorkspaceRuntime(key);
+  }
+}
+
+// Chiede un render del workspace solo se il valore mostrato cambia davvero:
+// e' questa la garanzia contro i cicli di render.
+function publishBadge(key, state) {
+  const signature = badgeSignature(badgeValueForState(state));
+  if ((badgeShown.get(key) ?? "") === signature) return;
+  if (key !== activeBadgeKey) return;   // altro workspace: lo calcolera' il suo render
+  trackBadge(badgeShown, key, signature);
+  const host = badgeHosts.get(key);
+  if (host === undefined || typeof host.requestRender !== "function") return;
+  later(() => { try { host.requestRender(); } catch {} });
+}
+
+// Usato dal pannello quando applica uno stato alla UI (primo render, refresh
+// manuale, invalidazione): il badge e' condiviso, non appartiene al pannello.
+function notifyBadgeState(context, state) {
+  if (!canDetect(context)) return;
+  publishBadge(openSpecKey(context), state);
+}
+
+// Invalidazione `workspace.files` del host. Il pannello montato rilegge per
+// conto suo (e aggiorna il badge applicando lo stato); senza pannello la cache
+// del badge viene riletta qui.
+//
+// Le invalidazioni ravvicinate (attivita' dell'agente) non vengono perse ne'
+// moltiplicate: la prima parte subito, le altre si fondono in una sola
+// rilettura differita di `FORCE_MIN_INTERVAL_MS` al massimo. Scartarle come fa
+// il pannello lascerebbe il badge vecchio fino al TTL successivo (30 s).
+function scheduleForcedRead(key, context) {
+  invalidatedAt.set(key, Date.now());
+  const queued = forcedReads.get(key);
+  if (queued !== undefined) {
+    queued.context = context;   // stessa sorgente dati: basta l'ultimo contesto
+    return;
+  }
+  const due = (lastDetectionAt.get(key) ?? 0) + FORCE_MIN_INTERVAL_MS - Date.now();
+  if (due <= 0) {
+    void detectOpenSpec(key, context, { force: true });
+    return;
+  }
+  const entry = { context, timer: null };
+  entry.timer = setTimeout(() => {
+    forcedReads.delete(key);
+    void detectOpenSpec(key, entry.context, { force: true });
+  }, due);
+  if (typeof entry.timer?.unref === "function") entry.timer.unref();
+  forcedReads.set(key, entry);
+}
+
+function handleWorkspaceInvalidation(context) {
+  const mounted = refreshMountedPanels(context);
+  if (mounted > 0) return;
+  if (!canDetect(context)) return;
+  scheduleForcedRead(openSpecKey(context), context);
 }
 
 // ───────────────────────────────────────────────────────────────────────────
@@ -2257,6 +2489,10 @@ class OpenspecPanelElement extends HTMLElement {
   _renderState(state) {
     if (!state) return;
     this._preserveUI(() => this._drawState(state));
+    // Il badge del tab strip lo calcola il host da badge(): se il valore e'
+    // cambiato serve un suo render. Solo la vista attiva alimenta il badge
+    // (quello dell'archivio e' un'altra chiave di cache).
+    if (this.#mode === "active") notifyBadgeState(this.#context, state);
   }
 
   _drawState(state) {
@@ -3109,24 +3345,37 @@ class OpenspecPanelElement extends HTMLElement {
 }
 
 // Registro dei pannelli montati, per il force refresh su invalidation.
+// Ritorna quanti pannelli hanno ricevuto il refresh: `onInvalidate` lo usa per
+// sapere se la cache del badge e' gia' stata riletta dal pannello.
 export function refreshMountedPanels(context) {
+  let matched = 0;
   for (const el of mountedElements) {
     try {
       if (el.isConnected && el.matchesContext(context)) {
+        matched++;
         el._forceRefresh();
       }
     } catch {}
   }
+  return matched;
 }
 
 // Badge: lettura sincrona dalla cache (host chiama badge() in modo sync).
+// Se la cache e' fredda o scaduta il rilevatore indipendente la popola e chiede
+// al host un render quando il valore cambia: il conteggio compare senza aprire
+// il pannello. Qui non si fa I/O.
 export function getOpenSpecBadge(context) {
   try {
-    const entry = cache.get(openSpecKey(context));
-    if (entry && entry.state && entry.state.kind === "ready") {
-      return entry.state.changes.length > 0 ? entry.state.changes.length : undefined;
+    const key = openSpecKey(context);
+    const entry = cacheEntryFor(key);
+    const value = badgeValueForState(entry === null ? null : entry.state);
+    trackBadge(badgeShown, key, badgeSignature(value));
+    if (context !== null && typeof context === "object" && context.workspace !== undefined) {
+      activeBadgeKey = key;
+      if (context.host !== undefined) trackBadge(badgeHosts, key, context.host);
+      scheduleDetection(context);
     }
-    return undefined;
+    return value;
   } catch {
     return undefined;
   }
@@ -3185,8 +3434,9 @@ async function activate(context) {
         badge: c => getOpenSpecBadge(c),
         visible: c => c.workspace !== undefined,
         invalidationResources: ["workspace.files"],
-        // Il force refresh e' coalesced nella cache per workspace.
-        onInvalidate: c => refreshMountedPanels(c),
+        // Aggiorna il pannello montato e, se non c'e', la cache del badge:
+        // il rilevamento non dipende piu' dal ciclo di vita del pannello.
+        onInvalidate: c => handleWorkspaceInvalidation(c),
         render: r => html`<openspec-status-panel .context=${r}></openspec-status-panel>`,
       }],
     },
