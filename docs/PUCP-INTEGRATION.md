@@ -1,45 +1,64 @@
-# PUCP integration and rollback — deployed v0.2.0
+# PUCP integration and rollback — deployed v0.2.1 (badge auto-detection)
 
-After explicit user GO, the preparation branch was fast-forwarded into canonical PUCP main at
-`/home/marco/Progetti/pi-unified-control-plane`. Onlypi-hub is enabled for openspec-status-web.
-Sourcev0.2.0 isb7d92d7b0fcdf281a7398f97ac93f83eaf43419a; package/module/source hashes and
-npm integrity are pinned in configs/openspec-status-web/PROVENANCE.json. Four-file tarballs are
-retained with matching extracted payloads. No node_modules, sessions, credentials or temp data.
+Current production: package **0.2.1**, module `2bf86526…`, PUCP release
+**`1796471935-ed0ed19051-1c916cd97cff`** (deployed 2026-12-05 from `main` `8728875`).
+No version bump, no npm publication, no tag.
+
+Only `pi-hub` is enabled for `openspec-status-web`. Source commit, package/module/npm hashes and the
+rollback baseline are pinned in `configs/openspec-status-web/PROVENANCE.json`
+(`pi-unified-control-plane`). Four-file tarballs (`LICENSE`, `README.md`, `dist/pi-web-plugin.js`,
+`package.json`) are retained with extracted payloads matching them byte for byte. No `node_modules`,
+sessions, credentials or temporary data are packaged.
 
 Existing PUCP engine owns per-host flock, composed-payload/spec hashes, immutable directories,
-atomic current, manifest/integrity checking, foreign-link refusal, automatic failed-apply rollback
+atomic `current`, manifest/integrity checking, foreign-link refusal, automatic failed-apply rollback
 and explicit rollback. No parallel installer, service, transport or link switcher was introduced.
 
-## Actual deployment
+## Current deployment
 
-- Baseline609c6bb first adopted with the explicitly approved PUCP ownership-transfer force option,
-  after check/dry-run:1794517603-34c3305d18-7870ab4274dc.
-- Verifiedv0.2.0 normal apply:1794517701-4feb742f6e-d3c5e033d9fc.
-- Actual production rollback verified both filesystem and HTTP original module hash.
-- Normal reapply final release: **1794517730-4feb742f6e-d3c5e033d9fc**, check ALLINEATO.
-
-Production link points to ~/.pucp/bundles/openspec-status-web/current/package, not a development
-tree. Old checkout remains clean at609c6bb; unrelated plugins and web/daemon PIDs156/162 unchanged.
-No daemon restart needed. Reload browser to load the new revision.
+- Candidate: tarball `pi-openspec-status-web-0.2.1-badge-autodetect.tgz`, SHA256
+  `6fd4d7604c7288ce297978d6e9a388411558d45011b6fc94501cfb0d3429f463`, module
+  `2bf865262001103969f7b01fe9e4986f85ecb223f980a5ce0b08d4b55b2fb6c0`, source `8728875`
+  (`fix/badge-autodetect`, version still `0.2.1`).
+- Rollback payload = the build previously in production: source `b2be1e6`, tarball
+  `pi-openspec-status-web-0.2.1.tgz` SHA256 `59860c07…`, module `7576a057…`. Its tarball was copied
+  byte-identical into `artifacts/rollback/`; the older `artifacts/candidate/pi-openspec-status-web-0.2.1.tgz`
+  is left untouched as historical evidence, and the new tarball has a distinct name.
+- `pucp check pi-hub --bundle openspec-status-web` → `ALLINEATO`
+  (`release=1796471935-ed0ed19051-1c916cd97cff`); served module with the advertised `?v=` revision
+  hashes to `2bf86526…`; the plain URL without `?v=` can still answer from the server's in-memory
+  artifact cache until the revision changes — a known testing artefact, not drift.
+- Rollback (real, tested release still on disk):
 
 ```
-./bin/pucp rollback pi-hub --bundle openspec-status-web --to 1794517603-34c3305d18-7870ab4274dc
+./bin/pucp rollback pi-hub --bundle openspec-status-web --to 1796285932-0895113474-16e60fbf3683
 ```
 
-This rollback ID is real and tested; retain it. Original module SHA256:
-11ede8e7c1e565117f4a7764457ffab3747952ee060ed533dbf875926567607a.
-Currentv0.2.0 module SHA256:
-6857432a946e27c8487da97c6997d00614a20340b122148c2f7f4017068de226.
+That restores module `7576a057…` (the 0.2.1 without badge auto-detection). The release directory was
+verified byte-identical before and after this deployment; no release was removed or rewritten.
 
-Offline verification:2 dedicated tests+84 engine tests pass, including every archive/payload byte,
-inventory scope, apply/check/rollback and unrelated-plugin/foreign-link safety. Real postdeploy
-HTTP manifest/byte verification and Cristina GUI immutable-package smoke complement those tests.
-Release bundles do NOT implement the delegated-M5 anti-downgrade/expect-sha gates; do not claim
-unsupported enforcement. Committed pinned provenance and explicit user GO are the release gates.
+Production verification after apply: in a throwaway headless profile, a project with 0 active changes
+showed badge `0`, a project with 9 showed `9`, the OpenSpec panel was never mounted and no prompt,
+message or session-mutating request was issued. Only a browser reload is needed to pick up the new
+revision; the Pi Web server and session daemon were **not** restarted.
+
+## History
+
+- v0.2.0 (source `b7d92d7`): releases `1794517603-…` (baseline, ownership adoption), `1794517701-…`
+  (normal apply), `1794517730-…` (final reapply after a verified real rollback).
+- v0.2.1 (source `b2be1e6`): release `1796285932-…`, published to npm by the operator.
+- v0.2.1 + badge auto-detection (source `8728875`): release `1796471935-…` (current).
+
+Offline verification at this deployment: 214 plugin tests (13 new badge regressions, 11 of them fail
+on the previous source), PUCP `119` engine tests plus the 2 bundle tests (every archive/payload byte,
+inventory scope, apply/check/rollback, unrelated-plugin and foreign-link safety). Release bundles do
+NOT implement the delegated-M5 anti-downgrade/expect-sha gates; do not claim unsupported enforcement.
+Committed pinned provenance and explicit user GO are the release gates.
 
 ## Publication and retention
 
-Remote tag push is blocked by Guardian unsupported tag-ref policy; npm needs human authentication.
-These publication limits do not change deployed bytes/provenance. See RELEASE-EXECUTION.md.
-Keep branches, PRs, both worktrees, package evidence and all3 release directories. No automatic
-cleanup requested; inspect dirty/untracked data and references before any later cleanup.
+Remote tag push is blocked by Guardian's unsupported tag-ref policy; npm needs human authentication.
+Neither was done for this build: the version stays `0.2.1` while the module changed, so the npm
+tarball for `0.2.1` remains the previous build and must not be assumed to contain this fix.
+Keep branches, worktrees, package evidence and all release directories: the previous production
+build is the rollback baseline.

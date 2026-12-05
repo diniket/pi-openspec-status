@@ -1,8 +1,9 @@
 # Workspace tab badge — automatic detection
 
-Branch: `fix/badge-autodetect` (from `main` at `0beccf6`). Not merged, not tagged, not published.
-Version stays `0.2.1`; production (Pi Web on `pi-hub`, PUCP bundle `openspec-status-web`) was **not**
-touched and still serves module SHA256 `7576a05709bb91bf0f550dee8a1bae636972f99afcdd0d27660ec6a4fce93451`.
+Merged into `main` (`8728875`) and deployed on `pi-hub` as PUCP release
+`1796471935-ed0ed19051-1c916cd97cff`. Version stays `0.2.1`: no npm publication and no tag.
+Previous production module `7576a057…` is kept as the verified rollback release
+`1796285932-0895113474-16e60fbf3683`.
 
 ## The defect
 
@@ -91,6 +92,49 @@ per-path request recorder:
 
 Proof that they detect the old behaviour: the same file run against `main` (`git archive main`) fails
 11 of 13 (the two that pass are the error-state and incomplete-context cases, correct on both).
+
+## Initial latency (measured, not optimised)
+
+The first measurement in this work quoted "7.7 s until the badge". That number was an artefact of the
+test harness: it waited a fixed 5.5 s for the app and another 1.2 s before clicking. Re-measured with
+`performance.now()`-style bookkeeping and a 20 ms sampling loop (sampling only in the harness):
+
+| Segment | 0 active change | 8 active changes |
+| --- | --- | --- |
+| app boot (no workspace yet) → `data-pi-web-loading` removed | 184–340 ms | 184–340 ms |
+| project click → **OpenSpec tab rendered** (PI WEB lifecycle) | 245 ms | 252–285 ms |
+| tab rendered → **badge visible** (plugin read + one render) | 92 ms | 135–136 ms |
+| whole click → badge | 337 ms | 388–441 ms |
+| return to a workspace already in cache | 49 ms, 0 requests | 49 ms, 0 requests |
+
+So the dominant term is PI WEB's own workspace surface (~250 ms after selecting a project), not the
+plugin. The plugin's share is the index read the panel needs anyway: `openspec/` + `openspec/changes/`
+plus per change up to three listings, six in flight (`REQUEST_LIMITS.concurrency`), ≈6 ms per change.
+Production check after deployment: app ready in 321 ms; on the first selected workspace the tab strip
+and badge were already there when the 150 ms sampler first looked, both with 0 and with 9 changes.
+
+No optimisation was applied on purpose. The only real candidate would be publishing a provisional
+count right after the `openspec/changes` listing (about 2 of 26 requests, ≈100 ms of ≈390 ms) at the
+cost of a second badge path that could disagree with the panel's index. That is the kind of extra
+divergence-prone machinery this plugin avoids; the current numbers come from concurrency and caching
+that already exist, with no polling and no workaround.
+
+## Deployment (2026-12-05)
+
+- Source: `main` `8728875` (fix commit `6b8fcc8`, docs `8728875`), package version unchanged `0.2.1`.
+- PUCP candidate: tarball `pi-openspec-status-web-0.2.1-badge-autodetect.tgz`, SHA256
+  `6fd4d7604c7288ce297978d6e9a388411558d45011b6fc94501cfb0d3429f463`, module
+  `2bf865262001103969f7b01fe9e4986f85ecb223f980a5ce0b08d4b55b2fb6c0`, same four-file allowlist.
+- Rollback pinned to the previously deployed build (`b2be1e6`, tarball SHA256 `59860c07…`, module
+  `7576a057…`); its tarball is byte-identical, its release directory is still on disk.
+- `pucp apply pi-hub --bundle openspec-status-web` → release `1796471935-ed0ed19051-1c916cd97cff`;
+  `pucp check` = `ALLINEATO`; served module (with the advertised `?v=` revision) = `2bf86526…`.
+  Rollback: `./bin/pucp rollback pi-hub --bundle openspec-status-web --to 1796285932-0895113474-16e60fbf3683`.
+- Production verification in a throwaway headless profile, read-only: project with **0** active
+  changes → badge `0`; project with **9** → badge `9`; OpenSpec panel never mounted; no prompt,
+  message or session-mutating request. Browser reload is enough to pick up the new revision; the
+  Pi Web server and session daemon were not restarted.
+- No npm publication, no git tag, no GitHub release.
 
 ## Real-shell verification (isolated Pi Web, real Chromium)
 

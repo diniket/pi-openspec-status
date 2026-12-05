@@ -194,6 +194,13 @@ Cost, bounded: two listings (`openspec/`, `openspec/changes/`) plus the usual pe
 most once per workspace per 30 s, only while the host is rendering a workspace and evaluating the
 badge. No timers, no polling, no file watching.
 
+Measured on an isolated instance with real Chromium (`docs/BADGE-DETECTION.md` has the numbers): after
+selecting a project, PI WEB's own workspace surface takes ~250 ms to render the tab strip, then the
+badge appears after 92 ms (no active change) to 135 ms (8 changes, ~26 listings, six in flight) —
+~6 ms per change. A workspace already in cache shows the badge in 49 ms with no request at all. The
+plugin is therefore not the dominant term, and no provisional/partial badge was added: it would save
+~100 ms of ~390 ms while introducing a second value that could disagree with the panel's index.
+
 ## Requests and cancellation
 
 Central `REQUEST_LIMITS`:
