@@ -12,6 +12,8 @@ under Pi Web's revisioned plugin asset loader.
 - `test/experience.js`: workspace-experience and lifecycle regressions.
 - `test/review-regressions.js`: independent-review regressions (ordering, retries, spec identity,
   focus stability, structural parsing).
+- `test/badge-detection.js`: workspace tab badge detection outside the panel (three states,
+  no synchronous I/O, read budget, `workspace.files` invalidation, workspace/machine identity).
 - `test/dom-stub.js`, `test/fs-mock.js`: dependency-free Node harness.
 - `fixtures/`: synthetic workspaces only; never copy private project content here.
 - `scripts/benchmark.mjs`: synthetic transport benchmark, optionally against `609c6bb`.
@@ -35,10 +37,18 @@ node scripts/regression-proof.mjs
 
 ## Verified host contract
 
-Re-inspected installed `@jmfederico/pi-web@1.202611.1`:
+Re-inspected installed `@jmfederico/pi-web@1.202611.7`:
 
 - Default export is an **object** `{apiVersion: 5, name, activate}`. Activation returns one
   `workspacePanels` contribution with badge, visibility, render and `workspace.files` invalidation.
+- `badge(context)` is **synchronous** and must return a value, not a Promise. The host re-evaluates
+  it while rendering the workspace tab strip, including when the panel is not mounted, so it can
+  only read the cache. `host.requestRender()` (`WorkspaceHost` on `WorkspacePanelContextV5`) is the
+  documented way to ask the host to render again and re-evaluate the badge; the plugin never touches
+  host DOM or patches the host.
+- `onInvalidate(context, invalidation?)` is invoked for every contribution that declares
+  `invalidationResources: ["workspace.files"]`, whether or not its panel is mounted. Reasons are
+  `manual`, `mutation` and `agent-activity`; the host emits them for the selected workspace only.
 - `WorkspaceFilesCapabilityV1` overloads readFile/listFiles with
   `WorkspaceFileRequestOptions {signal?: AbortSignal}`. No stat, recursive-list or pagination
   capability is exposed. The server's `fileTreeService.js` caps a single listing at **1,000 entries**.
@@ -71,6 +81,10 @@ only synthetic projects via that instance, then test with Computer Use host `cri
 If direct LAN routing fails, a loopback-only SSH reverse forward may connect Cristina127.0.0.1:18504
 to this isolated port; it does not modify firewall or production services. Stop all lab processes
 and the tunnel after testing. Do not capture the user's existing PI WEB window/transcripts.
+
+The badge verification used the same lab with headless Chromium on Cristina, driven over CDP from
+this host (`--remote-debugging-port` plus a loopback-only SSH forward, no desktop session): see
+[badge detection](BADGE-DETECTION.md) for the exact commands and measurements.
 
 `node scripts/release-artifacts.mjs /tmp/openspec-<new-artifact-dir>` packages committed candidate
 and pinned609c6bb rollback with an exact four-file allowlist. Retains tarballs, module/package hashes
@@ -128,10 +142,57 @@ showing old content underneath a fresh index timestamp.
 host listing resolves). A query value is only a selector resolved against that listing; a failed
 detail/specs read leaves the saved path intact instead of rewriting index 0.
 
+Closing the last panel of a workspace aborts its active/queued requests and drops detail,
+document and validation caches, but **keeps the index entry**. The index is the badge's data
+source and lives outside the panel; discarding it made the count disappear from the tab strip
+on every tool switch until the detector read again. Its own TTL (30 s) and bounds (16 workspaces,
+10 minutes) apply instead.
+
 The same workspace with a new host context object remains the same data source, including during
 refresh, and its completion refreshes index, detail and document together. A new workspace/machine clears list, badge, documents, diagnostics, UI preferences and
 restoration state immediately. Async generation, view, selection, detail and document guards reject
 obsolete callbacks. Read results after unmount cannot update DOM.
+
+## Workspace tab badge (detection independent of the panel)
+
+The badge next to the **OpenSpec** tab is rendered by the host from `badge(context)`; it is visible
+with the panel closed. Detection therefore lives outside the panel lifecycle
+(`src/pi-web-plugin.js`, section *Rilevamento indipendente dal pannello*):
+
+1. `badge(context)` returns the cached value immediately and, if the cache is cold or older than
+   `ACTIVE_TTL_MS`, queues a detection. The read starts on the next macrotask, never inside the
+   host's render.
+2. The detection reuses `loadOpenSpecState`'s per-workspace cache, TTL and in-flight coalescing, so
+   a badge evaluation, a panel mount and an invalidation share one read.
+3. At most one detector-initiated read per workspace per TTL window (`lastDetectionAt`), skipped
+   when the document is hidden. Repeated `badge()` calls are pure cache reads.
+4. When the displayed value changes, `host.requestRender()` is called once per change; the next
+   `badge()` call records the new value and no further render follows. Values are compared, so
+   there is no render/load loop, and an unsolicited render is never requested for an unchanged badge.
+5. `onInvalidate(context)` refreshes mounted panels as before; with **no** mounted panel it refreshes
+   the cache itself. Bursts (`agent-activity`) are not lost and not multiplied: the first is served
+   immediately, the rest collapse into one deferred read (`FORCE_MIN_INTERVAL_MS`), and a read that
+   started after the last invalidation makes the deferred one unnecessary (`entry.startedAt`).
+
+Badge values, which are the three states the tab strip can express:
+
+| OpenSpec state | Badge |
+| --- | --- |
+| no `openspec/` project | none (`undefined`) |
+| project present, no active change | `0` |
+| project present with N active changes | `N` |
+| read error / not yet loaded | none (unknown is not "absent"; the panel states it) |
+
+Identity, reloads and workspace switches need no special case: the key is
+`JSON.stringify([machine.id, workspace.id])`, so a different workspace or the same workspace id on
+another machine starts cold, and a full page reload starts from an empty module cache. The detector
+also joins the shared runtime as an extra `owner` for the duration of its read, so unmounting the
+panel does not abort a badge read, and `host.requestRender` is called only while that workspace is
+the one the host is displaying.
+
+Cost, bounded: two listings (`openspec/`, `openspec/changes/`) plus the usual per-change reads, at
+most once per workspace per 30 s, only while the host is rendering a workspace and evaluating the
+badge. No timers, no polling, no file watching.
 
 ## Requests and cancellation
 

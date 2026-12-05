@@ -33,6 +33,7 @@ unverified / structural error) and states plainly that this is not full CLI vali
 - **Document viewer:** read Markdown, browse specs and filter tasks (all / to complete / completed), with collapsible sections. Selection, filters, section expansion, keyboard focus and scroll survive compatible refreshes.
 - **On-demand archive:** browse archived changes and documents separately; arbitrary directory names are supported. The ordinary poll never walks archive contents.
 - **Updates:** refresh manually, react to file changes reported by PI WEB, or check for edits made in an external editor or terminal every 60 seconds while the panel is active.
+- **Count on the tab, without opening it:** the **OpenSpec** tab shows its badge as soon as a workspace is displayed — `N` active changes, `0` when the project has no active change, no badge when the workspace has no `openspec/` project. Detection happens on session open and on every workspace or machine switch; you never have to click the panel first.
 - **Navigation:** open a document in PI WEB's Files tab and return to the same change and document.
 - **Local structural diagnostics:** each loaded change carries a badge (structure ok / incomplete / unverified / structural error); select one to read its reasons and warnings, or explicitly **Check all loaded changes** for a batch run with progress/results, the ability to stop scheduling further checks and to jump to a result. This is **not** `openspec validate`; incomplete, unreadable or unsupported inputs remain unverified.
 
@@ -75,6 +76,7 @@ tagged `pi-web.dev-plugin`, `pi-web-plugin` and `pi-package`, so it is listed in
 - Requests have a 15-second end-to-end timeout, including queue wait, and scans a 60-second deadline; the host receives an AbortSignal. Six host calls maximum per workspace, two batch change workers. Stop prevents new changes and subsequent validation reads; a shared in-flight detail/read can finish (bounded by timeout), so another consumer is never cancelled.
 - A timed-out host that ignores AbortSignal may keep its own transport alive; the plugin still settles the Promise, releases UI busy state and handles late responses/rejections. No backend can be forcibly cancelled by a browser-only plugin.
 - The structure badge is only a quick check of the files the panel can read. For full validation, use the OpenSpec CLI.
+- The tab badge is read from a per-workspace cache populated outside the panel. A cold or expired workspace costs one index read (two listings plus the usual per-change reads), at most once every 30 seconds, and only while PI WEB is rendering that workspace; there is no polling and no file watcher. `workspace.files` invalidations refresh it even with the panel closed. A full page reload starts from an empty cache.
 - In PI WEB 1.202611.0, opening a bookmarked URL containing `tool=openspec-status:openspec-status` can show **Workspace panel unavailable** during startup. Opening the workspace first and clicking **OpenSpec** works around this host-side issue.
 
 ## Development
@@ -101,6 +103,8 @@ MIT licensed. See [LICENSE](LICENSE).
 ### Italiano
 
 Plugin di sola lettura per visualizzare le change OpenSpec direttamente in PI WEB: stato degli artefatti, avanzamento dei task, documenti Markdown e controllo strutturale di base. Rileva anche le modifiche fatte da terminale o editor esterni, senza modificare i file del progetto. Include ricerca e filtri sulle sole change caricate (massimo 40 per elenco), riepilogo operativo, task filtrabili con sezioni comprimibili, archivio su richiesta e diagnostica strutturale batch interrompibile. I conteggi sconosciuti non sono zeri; task completati non significa conformità strutturale.
+
+Il badge sulla scheda **OpenSpec** compare da solo: `N` change attive, `0` se il progetto esiste ma non ha change attive, nessun badge se il workspace non ha un progetto `openspec/`. Rilevamento all'apertura della sessione e a ogni cambio di workspace o macchina, senza aprire il pannello; le invalidazioni `workspace.files` di PI WEB lo aggiornano anche a pannello chiuso.
 
 Gli screenshot qui sopra sono generati dai fixture sintetici del repository con il tema reale di PI WEB: nessun progetto, percorso, sessione o host reale vi compare.
 

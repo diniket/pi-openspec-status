@@ -1,6 +1,10 @@
 # Pi Agent — short operational guide
 
 1. The panel is read-only. Select the intended machine/workspace, then **OpenSpec**.
+   The **OpenSpec** tab badge appears by itself: `N` active changes, `0` when the project has
+   no active change, no badge when the workspace has no `openspec/` project. It needs no click,
+   starts no agent session and sends no message; detection runs on session open, on workspace or
+   machine change and on PI WEB `workspace.files` invalidations.
 2. Search/filter/sort and summary cover only loaded changes (40 maximum), not the whole project.
 3. Select a change and Proposal/Design/Specs/Tasks. Filter tasks without editing them.
 4. Archive is loaded only when selected. No restore or archive-write action exists.
