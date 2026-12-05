@@ -1,9 +1,10 @@
 # Workspace tab badge — automatic detection
 
-Merged into `main` (`8728875`) and deployed on `pi-hub` as PUCP release
-`1796471935-ed0ed19051-1c916cd97cff`. Version stays `0.2.1`: no npm publication and no tag.
-Previous production module `7576a057…` is kept as the verified rollback release
-`1796285932-0895113474-16e60fbf3683`.
+Developed on `fix/badge-autodetect` (fix `6b8fcc8`, evidence `8728875`, measurements `845b2b3`) and
+deployed on `pi-hub` as PUCP release `1796471935-ed0ed19051-1c916cd97cff`. That deployment ran under
+package version `0.2.1`, so the npm `0.2.1` tarball never contained this fix: the same module is
+released as **0.2.2**. Previous production module `7576a057…` is kept as the verified rollback
+release `1796285932-0895113474-16e60fbf3683`.
 
 ## The defect
 
@@ -121,7 +122,8 @@ that already exist, with no polling and no workaround.
 
 ## Deployment (2026-12-05)
 
-- Source: `main` `8728875` (fix commit `6b8fcc8`, docs `8728875`), package version unchanged `0.2.1`.
+- Source: branch `fix/badge-autodetect` (fix `6b8fcc8`, docs `8728875`, measurements `845b2b3`);
+  deployed while the package version still read `0.2.1`, released as `0.2.2`.
 - PUCP candidate: tarball `pi-openspec-status-web-0.2.1-badge-autodetect.tgz`, SHA256
   `6fd4d7604c7288ce297978d6e9a388411558d45011b6fc94501cfb0d3429f463`, module
   `2bf865262001103969f7b01fe9e4986f85ecb223f980a5ce0b08d4b55b2fb6c0`, same four-file allowlist.

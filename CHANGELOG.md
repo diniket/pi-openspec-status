@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.2.2 — 2026-12-05 badge auto-detection
+
+The OpenSpec tab badge is now populated outside the panel lifecycle, so it is correct without
+ever opening the panel.
+
+- `getOpenSpecBadge()` stays synchronous and I/O-free: it reads the per-workspace index cache
+  and, when that entry is cold or expired, schedules one background detection instead of
+  returning an empty badge.
+- Detection runs once per workspace per 30-second window while PI WEB is rendering that
+  workspace, and calls `host.requestRender()` only when the displayed value changes. No
+  polling, no file watcher, no extra reads while the value is known.
+- `onInvalidate` now refreshes the cached index even when no panel is mounted, so a
+  `workspace.files` invalidation updates the badge with the panel closed; bursts collapse into
+  one deferred read.
+- `0` is shown for a project with no active change, no badge for a workspace without an
+  `openspec/` project, and an unreadable project is no longer indistinguishable from a cold
+  cache.
+- Leaving a workspace closes its runtime but keeps the index cache, which is the badge's data
+  source; detail, document and validation caches are still dropped.
+
+The build ran in production under package version `0.2.1` (PUCP release
+`1796471935-ed0ed19051-1c916cd97cff`, module `2bf86526…`), so the npm `0.2.1` tarball does not
+contain it: `0.2.2` is the first npm release with badge auto-detection, byte-identical module.
+
 ## 0.2.1 — 2026-12-03 review hardening
 
 Ports the independent review fixes without dropping 0.2.0 features:
