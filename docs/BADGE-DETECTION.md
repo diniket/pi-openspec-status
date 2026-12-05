@@ -123,7 +123,8 @@ that already exist, with no polling and no workaround.
 ## Deployment (2026-12-05)
 
 - Source: branch `fix/badge-autodetect` (fix `6b8fcc8`, docs `8728875`, measurements `845b2b3`);
-  deployed while the package version still read `0.2.1`, released as `0.2.2`.
+  first deployed under package version `0.2.1` (release `1796471935-…`), then shipped as `0.2.2`
+  (release `1796472782-…`, same module, only `package.json` changed).
 - PUCP candidate: tarball `pi-openspec-status-web-0.2.1-badge-autodetect.tgz`, SHA256
   `6fd4d7604c7288ce297978d6e9a388411558d45011b6fc94501cfb0d3429f463`, module
   `2bf865262001103969f7b01fe9e4986f85ecb223f980a5ce0b08d4b55b2fb6c0`, same four-file allowlist.
