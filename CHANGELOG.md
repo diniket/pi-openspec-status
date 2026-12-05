@@ -24,6 +24,12 @@ The build ran in production under package version `0.2.1` (PUCP release
 `1796471935-ed0ed19051-1c916cd97cff`, module `2bf86526…`), so the npm `0.2.1` tarball does not
 contain it: `0.2.2` is the first npm release with badge auto-detection, byte-identical module.
 
+Published to npm on 2026-12-05 (`latest`): tarball SHA256
+`ad6193fe3517e6aa13151bffda13524b7bfcf0a007c3f06ae6aa243e90650ac8`, integrity
+`sha512-lJjK8o/du6a2wKlY7v1Ms4+nJV8YVkM3hZsC7DRslNaggQdYU2oTicaajc5qhiDS2BgsM3icZPOYQWGl7MmZmw==`,
+registry shasum `ca44d1119223ec811d985ff972dc28870af8a3a6`. Deployed on pi-hub as PUCP release
+`1796472782-b6cc9ff329-a9823b0d1f2f`.
+
 ## 0.2.1 — 2026-12-03 review hardening
 
 Ports the independent review fixes without dropping 0.2.0 features:
